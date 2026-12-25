@@ -1,0 +1,480 @@
+% =============================================================================
+%  Sekolah Siaga Panas — system diagrams
+%  https://dimslalom.github.io/heat-alert-school/
+%
+%  Three figures, one per page:
+%    1. System architecture  — what the parts are and how data moves
+%    2. Processing pipeline  — what actually happens to a reading
+%    3. Physical sign        — how the solar roadside sign would work
+%
+%  Compile:  pdflatex docs/system-diagram.tex
+%  Include:  \includegraphics[page=1]{system-diagram.pdf}
+%
+%  Everything here mirrors the shipped code (app.js / sw.js): the sWBGT
+%  formula, the five provisional thresholds, the 07:00–16:59 school-hour
+%  window, the 1 h / 24 h cache gates and the meter's angle mapping are taken
+%  from the implementation rather than invented for the drawing.
+%
+%  The five level names (PUTIH, HIJAU, KUNING, MERAH, HITAM) are left in
+%  Indonesian because they are the literal words printed on screen and on the
+%  sign; English glosses sit beside them.
+%
+%  Layout note: nodes are placed at explicit coordinates rather than chained
+%  with `right=of`. Long relative chains drift as soon as one box changes
+%  height, which silently produced overlapping figures in an earlier revision.
+% =============================================================================
+\documentclass[tikz,border=12pt]{standalone}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\renewcommand{\familydefault}{\sfdefault}
+
+\usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,shapes.geometric}
+
+% ------------------------------------------------------------------ palette --
+\definecolor{ink}{HTML}{16160F}
+\definecolor{cream}{HTML}{FDFBEA}
+\definecolor{muted}{HTML}{6E6E68}
+\definecolor{orange}{HTML}{F5921E}
+\definecolor{flame}{HTML}{F04E23}
+
+\definecolor{lvputih}{HTML}{FFFFFF}
+\definecolor{lvhijau}{HTML}{00B41E}
+\definecolor{lvkuning}{HTML}{FFF000}
+\definecolor{lvmerah}{HTML}{ED1C24}
+\definecolor{lvhitam}{HTML}{000000}
+
+\definecolor{paper}{HTML}{F1EFE0}
+
+% ------------------------------------------------------------------- styles --
+\tikzset{
+  every picture/.style={font=\sffamily},
+  box/.style={
+    draw=ink, line width=0.9pt, fill=cream, rounded corners=1.5pt,
+    align=center, inner sep=6pt, font=\sffamily\small},
+  boxl/.style={box, align=left},
+  white/.style={fill=white},
+  hdr/.style={
+    draw=ink, line width=1.1pt, fill=ink, text=cream, rounded corners=1.5pt,
+    align=center, inner sep=5pt, font=\sffamily\bfseries\small},
+  group/.style={
+    draw=ink, line width=1.4pt, rounded corners=3pt, inner sep=12pt,
+    fill=paper},
+  grouplbl/.style={
+    fill=ink, text=cream, font=\sffamily\bfseries\footnotesize,
+    inner xsep=8pt, inner ysep=4pt, rounded corners=1.5pt, anchor=west},
+  ttl/.style={font=\sffamily\bfseries\Large, align=left, anchor=north west},
+  sub/.style={font=\sffamily\footnotesize\itshape, text=muted, align=left,
+              anchor=north west},
+  note/.style={font=\sffamily\scriptsize\itshape, text=muted, align=left,
+               anchor=north west},
+  flow/.style={-{Stealth[length=2.8mm,width=2.1mm]}, line width=1pt, draw=ink},
+  plain/.style={line width=1pt, draw=ink},
+  tag/.style={font=\sffamily\scriptsize\bfseries, text=ink, align=center,
+              fill=paper, inner xsep=3pt, inner ysep=1pt},
+  tagw/.style={tag, fill=white},
+}
+
+% Five-band gauge.  #1 = radius, #2 = sWBGT value the needle should point at.
+% Scale: 29.5 C at 180 deg, 37.0 C at 0 deg — identical to setMeter() in app.js,
+% so each of the four thresholds falls exactly on a sector boundary.
+\newcommand{\heatgauge}[2]{%
+  \foreach \a/\b/\c in {180/144/lvputih, 144/108/lvhijau, 108/72/lvkuning,
+                        72/36/lvmerah, 36/0/lvhitam}{%
+    \fill[\c] (0,0) -- (\a:#1) arc (\a:\b:#1) -- cycle;
+    \draw[ink, line width=0.8pt] (0,0) -- (\a:#1);
+  }%
+  \draw[ink, line width=1.2pt] (180:#1) arc (180:0:#1);
+  \draw[ink, line width=1.2pt] (-#1,0) -- (#1,0);
+  \pgfmathsetmacro{\needleang}{180 - (min(37.0,max(29.5,#2)) - 29.5)/7.5*180}
+  \draw[ink, line width=2.4pt, -{Stealth[length=3.2mm,width=2.6mm]}]
+        (0,0) -- (\needleang:{#1*0.84});
+  \fill[ink] (0,0) circle (0.1*#1);
+}
+
+\begin{document}
+
+% =============================================================================
+% FIGURE 1 — SYSTEM ARCHITECTURE
+% =============================================================================
+\begin{tikzpicture}
+
+\node[ttl] at (-8.2,4.3) {SEKOLAH SIAGA PANAS \, — \, SYSTEM ARCHITECTURE};
+\node[sub, text width=16cm] at (-8.2,3.55)
+  {A static progressive web app with no backend of its own.\\
+   Every reading is fetched, validated and computed on the user's own device.};
+
+% ------------------------------------------------------------------ client --
+\node[hdr, text width=15.6cm] (ui) at (0,1.0) {USER INTERFACE};
+
+\node[box, text width=4.5cm, minimum height=1.75cm] (ui1) at (-5.25,-0.35)
+  {\textbf{Five-level meter}\\[2pt]
+   \scriptsize needle, level name and sWBGT value\\
+   \scriptsize\itshape colour is never the only signal};
+\node[box, text width=4.5cm, minimum height=1.75cm] (ui2) at (0,-0.35)
+  {\textbf{Action checklist}\\[2pt]
+   \scriptsize cumulative: this level plus\\ every level below it};
+\node[box, text width=4.5cm, minimum height=1.75cm] (ui3) at (5.25,-0.35)
+  {\textbf{Hour strip + danger band}\\[2pt]
+   \scriptsize four languages\\ ID \, / \, JV \, / \, EN \, / \, ZH};
+
+\node[hdr, text width=15.6cm] (logic) at (0,-1.85)
+  {\texttt{app.js} \quad — \quad APPLICATION LOGIC};
+\node[box, text width=15.6cm] (logicbody) at (0,-2.85)
+  {defensive parsing \; $\rightarrow$ \; value validation \; $\rightarrow$ \; sWBGT per slot
+   \; $\rightarrow$ \; school-hour peak \; $\rightarrow$ \; band \; $\rightarrow$ \; render\\[2pt]
+   \scriptsize\itshape Detailed in Figure 2.};
+
+\node[boxl, text width=7.2cm, minimum height=2.3cm] (store) at (-4.1,-4.7)
+  {\textbf{localStorage} \hfill {\scriptsize local state}\\[4pt]
+   \scriptsize
+   \texttt{ssp.location} — adm4 code, name, lat/lon\\
+   \texttt{ssp.lastReading} — last good reading + time\\
+   \texttt{ssp.language} — chosen language};
+\node[boxl, text width=7.2cm, minimum height=2.3cm] (sw) at (4.1,-4.7)
+  {\textbf{Service worker} (\texttt{sw.js}) \hfill {\scriptsize offline}\\[4pt]
+   \scriptsize
+   app shell + fonts: \emph{cache-first}\\
+   weather data: \emph{network-first}, cache fallback\\
+   replayed bodies tagged \texttt{X-SSP-From-Cache}};
+
+\begin{scope}[on background layer]
+  \node[group, fit=(ui)(ui1)(ui3)(logic)(logicbody)(store)(sw)] (client) {};
+\end{scope}
+\node[grouplbl] at ($(client.north west)+(0.9,0)$)
+  {TEACHER'S DEVICE \, — \, browser tab or installed PWA};
+
+% ------------------------------------------------------------ data sources --
+\node[boxl, white, text width=7.2cm, minimum height=2.6cm] (bmkg) at (-4.1,-9.6)
+  {\textbf{1. BMKG} \hfill {\scriptsize primary}\\[4pt]
+   \scriptsize
+   \texttt{bmkg-restapi.vercel.app}\\
+   \texttt{/v1/weather/\{adm4\}}\\[3pt]
+   \textbf{3-hourly} slots; past slots are dropped\\
+   30 requests/minute, shared by all users\\[2pt]
+   \itshape community wrapper, not BMKG itself};
+\node[boxl, white, text width=7.2cm, minimum height=2.6cm] (om) at (4.1,-9.6)
+  {\textbf{2. Open-Meteo} \hfill {\scriptsize automatic fallback}\\[4pt]
+   \scriptsize
+   \texttt{api.open-meteo.com/v1/forecast}\\
+   \texttt{hourly=temperature\_2m,}\\
+   \texttt{\phantom{hourly=}relative\_humidity\_2m}\\[3pt]
+   \textbf{hourly} slots; needs stored lat/lon\\[2pt]
+   \itshape used when BMKG fails, is malformed, or 429s};
+
+\node[boxl, white, text width=15.6cm] (setup) at (0,-11.85)
+  {\textbf{3. First-run setup only} \hfill
+   {\scriptsize never called again once the location is stored}\\[4pt]
+   \scriptsize
+   \texttt{/v1/wilayah/search} \; and \;
+   \texttt{provinces} $\rightarrow$ \texttt{districts} $\rightarrow$ \texttt{subdistricts} $\rightarrow$ \texttt{villages}
+   \hfill
+   \texttt{api.bigdatacloud.net} — reverse geocode\\[2pt]
+   The geocoder's answer is \textbf{never} accepted silently: it only pre-fills the search, and the user confirms the village.};
+
+\begin{scope}[on background layer]
+  \node[group, fill=white, fit=(bmkg)(om)(setup)] (net) {};
+\end{scope}
+\node[grouplbl] at ($(net.north west)+(0.9,0)$)
+  {PUBLIC DATA SOURCES \, — \, HTTPS, open CORS, no API key};
+
+% ----------------------------------------------------------------- arrows ---
+\draw[flow] (-3.6,-6.35) -- node[tag, pos=0.55] {request} (-3.6,-7.75);
+\draw[flow] (3.6,-7.75) -- node[tag, pos=0.45] {JSON} (3.6,-6.35);
+
+\node[note, text width=16cm] at (-8.2,-13.5)
+  {No weather value is ever invented, mocked or interpolated. If both sources fail, the app
+   falls back to the last reading in \texttt{localStorage} and labels it \textsc{data lama}
+   (stale data) — a school never sees an old number presented as a current one.};
+
+\end{tikzpicture}
+
+% =============================================================================
+% FIGURE 2 — PROCESSING PIPELINE
+%
+% Column order follows the code's real order of operations: validation and the
+% sWBGT computation happen while a reading is being ACQUIRED (inside
+% sources.bmkg / sources.openMeteo / finish()), the age gate and the peak
+% selection happen in renderReading(). An earlier draft put the age gate after
+% the band, which is not what the code does.
+%
+% Boxes inside a column are chained with `below=of`, so a column can never
+% collide with itself when one box grows; only the column origins are absolute.
+% =============================================================================
+\begin{tikzpicture}
+
+\node[ttl] at (-10.6,5.6) {WHAT HAPPENS INSIDE THE SYSTEM};
+\node[sub, text width=19.5cm] at (-10.6,4.85)
+  {From a stored village code to a single alert level on screen.\\
+   The headline is the forecast \emph{peak during school hours}, not the temperature at the
+   moment the app happens to be opened — heat peaks in the early afternoon, but people check
+   in the morning.};
+
+% ------------------------------------------------- column A: get a reading --
+\node[box, text width=5.0cm, anchor=north] (a1) at (-8.0,2.6)
+  {\textbf{Stored location}\\[2pt]\scriptsize
+   village code \texttt{adm4} $+$ lat/lon\\ chosen once, then remembered};
+
+\node[boxl, text width=5.0cm, anchor=north, below=11pt of a1] (a2)
+  {\textbf{Source ladder} \hfill {\scriptsize tried in order}\\[4pt]\scriptsize
+   \textbf{1. BMKG} — 3-hourly slots\\
+   {\itshape\quad failure, malformed body, or 429} $\downarrow$\\[3pt]
+   \textbf{2. Open-Meteo} — hourly slots\\
+   \quad needs the stored lat/lon\\
+   {\itshape\quad failure, or offline} $\downarrow$\\[3pt]
+   \textbf{3. Last stored reading}\\
+   \quad \texttt{ssp.lastReading} — already computed,\\
+   \quad so it skips the two steps below\\[3pt]
+   \itshape Rate limiting is detected from the 429 status alone: CORS hides the
+   \texttt{x-ratelimit-*} headers from the page.};
+
+\node[boxl, text width=5.0cm, anchor=north, below=11pt of a2] (a3)
+  {\textbf{Validate every slot}\\[3pt]\scriptsize
+   temperature $\in[-50,60]\,^\circ$C\\
+   humidity $\in[0,100]\,\%$\\
+   timestamp must parse\\[3pt]
+   \itshape A failing slot is dropped, never patched or interpolated.};
+
+\node[boxl, text width=5.0cm, anchor=north, below=11pt of a3] (a4)
+  {\textbf{Compute sWBGT per slot} \hfill {\scriptsize BoM / ACSM-87}\\[5pt]
+   $e_s = 6.112 \cdot \exp\!\left(\dfrac{17.67\,T}{T+243.5}\right)$\\[3pt]
+   $e = e_s \cdot RH/100$\\[3pt]
+   $\mathrm{sWBGT} = 0.567\,T + 0.393\,e + 3.94$\\[5pt]
+   \scriptsize\itshape Temperature and humidity only. It assumes moderately high
+   solar radiation and light wind, so it \textbf{overestimates} when cloudy, windy
+   or at night, and is biased against full models such as Liljegren.};
+
+\draw[flow] (a1) -- (a2);
+\draw[flow] (a2) -- (a3);
+\draw[flow] (a3) -- (a4);
+
+\begin{scope}[on background layer]
+  \node[group, fill=paper, fit=(a1)(a4)] (colA) {};
+\end{scope}
+\node[grouplbl] at ($(colA.north west)+(0.75,0)$) {1. GET A READING};
+
+% ------------------------------------------------------- column B: decide ---
+\node[boxl, text width=5.2cm, anchor=north] (b1) at (-0.5,2.6)
+  {\textbf{Age gate} \hfill {\scriptsize checked first}\\[3pt]\scriptsize
+   $\leq 1$ hour \hfill shown normally\\
+   $1$--$24$ hours \hfill \textsc{data lama} badge $+$ timestamp\\
+   $> 24$ hours \hfill \textbf{no level shown at all}\\[3pt]
+   \itshape Past a day old the app stops showing a level and says the data is too
+   old to rely on. Offline is a state, not an error screen.};
+
+\node[boxl, text width=5.2cm, anchor=north, below=11pt of b1] (b2)
+  {\textbf{Pick the school-hour peak} \hfill {\scriptsize 07:00--16:59}\\[3pt]\scriptsize
+   Keep today's slots that fall inside school hours and have \emph{not yet passed};
+   the peak is the highest sWBGT among them.\\[3pt]
+   If today is exhausted, roll over to \textbf{tomorrow's} school hours and relabel
+   the headline.\\[3pt]
+   \itshape Night humidity can push sWBGT up, but an evening slot is not a useful
+   headline for a school.};
+
+\node[boxl, text width=5.2cm, anchor=north, below=11pt of b2] (b3)
+  {\textbf{Choose the band} \hfill {\scriptsize cumulative}\\[5pt]
+   \scriptsize
+   \tikz\fill[lvputih,draw=ink,line width=0.6pt](0,0)rectangle(0.32,0.22);\;
+     \textbf{PUTIH} \; $<31.0$ \hfill safe\\[3pt]
+   \tikz\fill[lvhijau,draw=ink,line width=0.6pt](0,0)rectangle(0.32,0.22);\;
+     \textbf{HIJAU} \; $31.0-32.4$ \hfill moderate\\[3pt]
+   \tikz\fill[lvkuning,draw=ink,line width=0.6pt](0,0)rectangle(0.32,0.22);\;
+     \textbf{KUNING} \; $32.5-33.9$ \hfill elevated\\[3pt]
+   \tikz\fill[lvmerah,draw=ink,line width=0.6pt](0,0)rectangle(0.32,0.22);\;
+     \textbf{MERAH} \; $34.0-35.4$ \hfill high risk\\[3pt]
+   \tikz\fill[lvhitam,draw=ink,line width=0.6pt](0,0)rectangle(0.32,0.22);\;
+     \textbf{HITAM} \; $\geq 35.5$ \hfill very high risk\\[5pt]
+   \itshape Provisional thresholds, shifted upward for a humid tropical climate.
+   Not calibrated against local climatology, and not an official standard.};
+
+\draw[flow] (b1) -- (b2);
+\draw[flow] (b2) -- (b3);
+
+\begin{scope}[on background layer]
+  \node[group, fill=paper, fit=(b1)(b3)] (colB) {};
+\end{scope}
+\node[grouplbl] at ($(colB.north west)+(0.75,0)$) {2. DECIDE};
+
+% ------------------------------------------------------ column C: present ---
+\node[boxl, text width=5.0cm, anchor=north] (c1) at (7.0,2.6)
+  {\textbf{Needle angle}\\[4pt]\scriptsize
+   $\theta = -180^\circ + \dfrac{\mathrm{sWBGT}-29.5}{7.5}\cdot 180^\circ$\\[4pt]
+   The visible scale spans $29.5$--$37.0\,^\circ$C, so the four thresholds fall on
+   five equal sectors. Values beyond either end are clamped.};
+
+\node[boxl, text width=5.0cm, anchor=north, below=11pt of c1] (c2)
+  {\textbf{Headline block}\\[3pt]\scriptsize
+   level name $+$ number $+$ colour $+$ icon\\[3pt]
+   \itshape Colour is never the only signal — it fails in bright sunlight and for
+   colour-blind users, so the word and the shape carry it too.};
+
+\node[boxl, text width=5.0cm, anchor=north, below=11pt of c2] (c3)
+  {\textbf{Cumulative actions}\\[3pt]\scriptsize
+   every action for levels $0 \ldots i$, with the lower levels grouped and
+   de-emphasised rather than hidden\\[3pt]
+   \itshape ``Setiap level mencakup semua tindakan di level sebelumnya.''};
+
+\node[boxl, text width=5.0cm, anchor=north, below=11pt of c3] (c4)
+  {\textbf{Hour strip}\\[3pt]\scriptsize
+   one swatch per slot at the source's own resolution: 3-hourly for BMKG,
+   hourly for Open-Meteo\\[3pt]
+   \itshape The two grids are never resampled into one, and the source is always
+   named on screen.};
+
+\draw[flow] (c1) -- (c2);
+\draw[flow] (c2) -- (c3);
+\draw[flow] (c3) -- (c4);
+
+\begin{scope}[on background layer]
+  \node[group, fill=paper, fit=(c1)(c4)] (colC) {};
+\end{scope}
+\node[grouplbl] at ($(colC.north west)+(0.75,0)$) {3. PRESENT};
+
+% ---------------------------------------------------------- column arrows ---
+% Each inter-column arrow rides a vertical lane in the gutter between two
+% column boxes, so it can never cut through a box no matter how the columns
+% grow. (X |- Y) is the point with X's x and Y's y.
+\coordinate (lane1) at (-4.30,0);
+\coordinate (lane2) at ( 3.30,0);
+
+\draw[flow] (a4.east) -- (lane1 |- a4.east) -- (lane1 |- b1.west)
+            -- node[tag, above, pos=0.55] {a reading} (b1.west);
+\draw[flow] (b3.east) -- (lane2 |- b3.east) -- (lane2 |- c1.west)
+            -- node[tag, above, pos=0.55] {a level} (c1.west);
+
+% A cached reading is already computed, so it joins the same lane above steps
+% 1--2 rather than passing through them.
+\draw[dashed, draw=muted, line width=1pt] (a2.east) -- (lane1 |- a2.east);
+\fill[muted] (lane1 |- a2.east) circle (1.7pt);
+\node[tag, text=muted, anchor=south, font=\sffamily\scriptsize\bfseries\itshape]
+      at ($(a2.east)!0.5!(lane1 |- a2.east)+(0,0.08)$) {cached};
+
+\node[note, text width=19.5cm, anchor=north west]
+      at ($(colA.south west)+(0,-0.55)$)
+  {The sWBGT decimal is a computed figure, not measurement precision: BMKG reports whole-degree
+   temperature and integer humidity, so the value moves in steps of roughly $0.57\,^\circ$C.
+   Both the provisional thresholds and that granularity are stated in the app's own footnote.};
+
+\end{tikzpicture}
+
+% =============================================================================
+% FIGURE 3 — PHYSICAL SIGN
+% =============================================================================
+\begin{tikzpicture}
+
+\node[ttl] at (-15.0,5.2) {SOLAR-POWERED PHYSICAL SIGN \, — \, HOW IT WORKS};
+\node[sub, text width=20cm] at (-15.0,4.45)
+  {The sign runs the same logic as the app. Only the \emph{needle} moves — the coloured arc and
+   the action table are printed, so the sign still reads correctly on a flat battery.\\
+   It answers the question at the school gate for anyone without a phone; the app carries the
+   hour-by-hour detail.};
+
+% ------------------------------------------------------------- the sign ----
+\begin{scope}[shift={(-9.9,-4.6)}]
+  % solar panel
+  \draw[fill=ink!85, draw=ink, line width=1pt]
+        (-2.0,4.95) -- (2.2,4.95) -- (1.85,4.45) -- (-2.35,4.45) -- cycle;
+  \foreach \x in {-1.7,-1.2,-0.7,-0.2,0.3,0.8,1.3,1.8}
+    \draw[cream, line width=0.35pt] (\x,4.93) -- (\x-0.33,4.48);
+  \draw[ink, line width=1.7pt] (-0.8,4.45) -- (-0.8,3.55);
+  \draw[ink, line width=1.7pt] (0.8,4.45) -- (0.8,3.55);
+
+  % board
+  \draw[fill=white, draw=ink, line width=1.8pt, rounded corners=6pt]
+        (-2.85,-3.05) rectangle (2.85,3.55);
+  \node[font=\sffamily\bfseries\small] at (0,3.15) {SEKOLAH SIAGA PANAS};
+
+  \begin{scope}[shift={(0,0.62)}]
+    \heatgauge{1.95}{34.6}
+  \end{scope}
+
+  % printed band headers + action columns
+  \foreach \i/\c/\n/\tc in {0/lvputih/PUTIH/ink, 1/lvhijau/HIJAU/white,
+                            2/lvkuning/KUNING/ink, 3/lvmerah/MERAH/white,
+                            4/lvhitam/HITAM/white}{
+    \pgfmathsetmacro{\xx}{-2.6 + \i*1.05}
+    \fill[\c, draw=ink, line width=0.8pt] (\xx,-0.02) rectangle (\xx+1.00,0.40);
+    \node[font=\sffamily\bfseries\tiny, text=\tc] at (\xx+0.50,0.19) {\n};
+    \draw[ink, line width=0.8pt] (\xx,-2.62) rectangle (\xx+1.00,-0.04);
+    \foreach \r in {1,2,3,4}
+      \draw[muted!55, line width=0.5pt]
+            (\xx+0.10,{-0.20-\r*0.46}) -- (\xx+0.90,{-0.20-\r*0.46});
+  }
+  \node[font=\sffamily\tiny, text=muted, align=center] at (0,-2.85)
+    {printed cumulative actions — needs no power};
+
+  % legs
+  \draw[ink, line width=2.2pt] (-1.45,-3.05) -- (-1.45,-4.75);
+  \draw[ink, line width=2.2pt] (1.45,-3.05) -- (1.45,-4.75);
+  \fill[muted!40, draw=ink, line width=0.9pt] (-1.80,-5.25) rectangle (-1.10,-4.75);
+  \fill[muted!40, draw=ink, line width=0.9pt] (1.10,-5.25) rectangle (1.80,-4.75);
+\end{scope}
+
+% callouts
+\node[boxl, text width=3.6cm, font=\sffamily\scriptsize] (cSolar) at (-15.0,0.2)
+  {\textbf{20--30 Wp solar panel}\\ charges the battery through the day};
+\draw[flow] (cSolar.east) -- (-12.2,0.22);
+
+\node[boxl, text width=3.6cm, font=\sffamily\scriptsize] (cNeedle) at (-15.0,-3.4)
+  {\textbf{Servo-driven needle}\\ the only moving part};
+\draw[flow] (cNeedle.east) -- (-10.8,-3.75);
+
+\node[boxl, text width=3.6cm, font=\sffamily\scriptsize] (cPrint) at (-15.0,-7.0)
+  {\textbf{Printed face}\\ colour arc, level names and action table};
+\draw[flow] (cPrint.east) -- (-11.9,-6.8);
+
+% ------------------------------------------------------------ control loop --
+\node[hdr, text width=9.2cm] (lhdr) at (0.9,2.2) {CONTROL LOOP};
+
+\node[boxl, text width=9.2cm, anchor=north, below=7pt of lhdr.south] (l1)
+  {\textbf{1. Wake every 30 minutes} \hfill {\scriptsize\itshape deep sleep in between}\\[2pt]
+   \scriptsize A microcontroller (e.g. ESP32) powers up its Wi-Fi radio or cellular module.};
+
+\node[boxl, text width=9.2cm, anchor=north, below=7pt of l1] (l2)
+  {\textbf{2. Fetch the same forecast} \hfill {\scriptsize BMKG $\rightarrow$ Open-Meteo}\\[2pt]
+   \scriptsize Identical endpoints, fallback order and validation rules as the app.};
+
+\node[boxl, text width=9.2cm, anchor=north, below=7pt of l2] (l3)
+  {\textbf{3. Compute and pick the peak} \hfill {\scriptsize on the device}\\[2pt]
+   \scriptsize sWBGT per slot $\rightarrow$ school-hour peak 07:00--16:59 $\rightarrow$ band.
+   No intermediary server, so there is nothing extra to keep running.};
+
+\node[boxl, text width=9.2cm, anchor=north, below=7pt of l3] (l4)
+  {\textbf{4. Map the band to a needle angle}\\[2pt]
+   \scriptsize $29.5\,^\circ$C $\rightarrow 180^\circ$ \quad$\bullet$\quad
+   $37.0\,^\circ$C $\rightarrow 0^\circ$ \quad$\bullet$\quad values outside the scale are clamped to its ends.\\
+   The servo moves, then its power is cut so it does not hold current against the stop.};
+
+\node[boxl, text width=9.2cm, fill=lvkuning!35, anchor=north, below=7pt of l4] (l5)
+  {\textbf{5. When it cannot connect} \hfill {\scriptsize failing honestly}\\[2pt]
+   \scriptsize Under 24 hours: the needle holds its last position and a \textsc{data lama}
+   lamp lights.\\
+   At 24 hours: the needle \textbf{parks off-scale} and a \textsc{no data} flag opens.\\
+   \itshape The sign must never keep showing a level it can no longer stand behind.};
+
+\begin{scope}[on background layer]
+  \node[group, fit=(lhdr)(l1)(l5)] (loop) {};
+\end{scope}
+
+\coordinate (rlane) at (6.75,0);
+\draw[flow] (l5.east) -- (rlane |- l5.east) -- (rlane |- lhdr.east)
+            -- node[tagw, pos=0.55, right=1pt] {repeat} (lhdr.east);
+
+\node[boxl, text width=9.2cm, anchor=north, below=22pt of loop.south] (pwr)
+  {\textbf{Power path}\\[3pt]
+   \scriptsize
+   solar panel $\rightarrow$ MPPT charge controller $\rightarrow$ LiFePO$_4$ battery
+   $\rightarrow$ microcontroller $+$ servo\\[3pt]
+   Average draw stays low because the device sleeps between updates and the servo
+   only moves when the band actually changes. Battery reserve is sized for several
+   consecutive overcast days.};
+
+\node[note, text width=20cm, anchor=north west] at (-15.0,-10.9)
+  {Sign and app are complementary rather than duplicates. The sign is glanceable by pupils,
+   parents and staff at the gate with no phone and no network on their side; the app carries the
+   hourly strip, the full cumulative checklist and the source and staleness labelling.};
+
+\end{tikzpicture}
+
+\end{document}
